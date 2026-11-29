@@ -18,7 +18,7 @@ def main():
     for name in ("source", "qemu", "firmware", "card", "output"):
         parser.add_argument(f"--{name}", type=Path, required=True)
     parser.add_argument("--seconds", type=int, default=300, choices=range(15, 601), metavar="15..600")
-    parser.add_argument("--menu-actions", default="menu", help="Comma-separated z8-qemu contacts")
+    parser.add_argument("--menu-actions", default="menu,menu", help="Comma-separated z8-qemu contacts")
     args = parser.parse_args()
     source, qemu, image, card = (
         path.resolve(strict=True) for path in (args.source, args.qemu, args.firmware, args.card)
