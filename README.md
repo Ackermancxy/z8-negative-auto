@@ -1,31 +1,35 @@
-# Negative Auto · 尼康 Z8 机内负片
+# Negative Auto · In-camera film inversion for the Nikon Z8
 
-拍一张彩色底片，Negative Auto 在 Z8 上分析独立的 JPG，自动寻找未曝光的片基，为这一张底片生成 33×33×33 的去色罩转正 LUT。生成后，在相机的「选择 LUT」里加载它，就能用取景器或背屏看转正效果并拍出套用 LUT 的 JPEG。分析、写出、选择和删除都可以在机内完成。
+English · [简体中文](README.zh-CN.md) · [日本語](README.ja.md)
 
-## 安装
+Photograph a color negative and let the Z8 analyze the JPEG. Negative Auto looks for unexposed film base and builds a 33×33×33 3D LUT for that frame. Load it through the camera's **Select LUT** menu to see the positive in the viewfinder or on the rear screen, then take a new JPEG with the LUT applied. The whole workflow runs in the camera.
 
-适用于已运行 **Nikon Z8 C3.11 + Fenestra V71.7-r7**、已有 3D LUT 功能的相机。将下方构建出的 `build/negative_auto.wlm` 复制到存储卡的 `FENESTRA/`，重新开机后在设置菜单的「Fenestra → 插件管理」检查模块。保留原有 `lut.wlm`。从旧版升级时，覆盖同名文件，只保留一份 `negative_auto.wlm`。
+**A note from the author.** I still don't have a decent film-copying setup. Getting the negative flat and the backlight even takes more fiddling than I'd like. Being able to check the positive on the camera saves me a trip back to the computer.
 
-## 在相机上使用
+## Install
 
-1. 在「照片拍摄菜单 → 选择 LUT」先选「无LUT」。用稳定的背光翻拍彩色负片，保留画面和一点透光的片边。35 mm 底片可保留一排齿孔和齿孔旁的橙色细条。用 sRGB、JPEG 或 RAW+JPEG 拍摄，无须拍单独的空白底片。
-2. 打开「机内负片 / Negative Auto → 取样调试 → 检测最新 JPG」。默认自动检查两张卡的 DCIM，页面显示选中的文件名和查找、读卡、解码、计算进度。需要时可在「照片卡槽」指定 A（CFexpress）或 B（SD）。
-3. 检测结束后查看片基 RGB、采样数量和密度范围。可选柔和、标准或高反差，再按「写出 LUT」。文件名形如 `NC1_XXXXXXXX.cube`，存到当前「选择 LUT」使用的卡槽的 `FENESTRA/LUTS/Negative-Auto/`。
-4. 到「照片拍摄菜单 → 选择 LUT → Negative-Auto」选择刚生成的文件。重新拍摄正片 JPEG。更换底片、背光、曝光或白平衡后，重新检测并生成对应的 LUT。
+This plugin targets **Nikon Z8 C3.11 with Fenestra V71.7-r7** and its built-in 3D LUT support. Copy `negative_auto.wlm` into `FENESTRA/` on the memory card and restart the camera. Check **Setup Menu → Fenestra → Plugin Manager**. Keep the existing `lut.wlm`. To upgrade, replace the previous `negative_auto.wlm` in the same folder. [Download the WLM](https://github.com/Ackermancxy/z8-negative-auto/releases/latest/download/negative_auto.wlm) · [Release notes and checksum](https://github.com/Ackermancxy/z8-negative-auto/releases/latest)
 
-### 管理 LUT
+## Use it on the camera
 
-打开「机内负片 → LUT 管理」，选择目录和文件，再打开「删除所选 LUT」。确认窗口会显示文件名。可浏览 Negative-Auto、其他一级分类以及根目录里的 LUT，也可分页和刷新。删除正在套用的文件之前，先在「选择 LUT」选「无LUT」。切换卡槽后从「返回目录」刷新列表。
+1. Set **Photo Shooting Menu → Select LUT** to **Off**. Photograph the negative with a steady backlight, leaving some unexposed film edge in the shot. For 35 mm film, include a row of sprocket holes and the orange strip beside it. Use sRGB and either JPEG or RAW+JPEG. A separate blank frame is unnecessary.
+2. Open **Negative Auto → Sampling (取样调试) → Scan latest JPG (检测最新 JPG)**. The default mode checks DCIM on both cards. The page shows the chosen file and the progress of the search, read, decode, and analysis. Use the photo-slot setting to select A (CFexpress) or B (SD) manually.
+3. Review the film-base RGB, sample count, and density range. Pick soft, standard, or high contrast, then choose **Export LUT (写出 LUT)**. The plugin writes a file named like `NC1_XXXXXXXX.cube` to `FENESTRA/LUTS/Negative-Auto/` on the card used by **Select LUT**.
+4. Open **Photo Shooting Menu → Select LUT → Negative-Auto**, choose the new file, and take the positive JPEG. Rescan and generate a fresh LUT when the negative, backlight, exposure, or white balance changes.
 
-### 片基怎么找
+### Manage LUT files
 
-插件流式解码普通基线 JPG，累积低分辨率的色彩统计，不必将 45MP 图片整张解码到内存。采样优先找齿孔旁连续且颜色一致的橙色片基，排除透出背光的齿孔、压片夹和离群窗口，再对留下的多个区域求平均。缺少齿孔结构时会尝试估计边缘片基，并在界面标出估计结果。证据不足时，重新翻拍并留出更多片边。由于照片内容和片基可能颜色相近，单张照片的边缘估计可能出错。
+Open **Negative Auto → LUT Manager (LUT 管理)**, choose a folder and a file, then select **Delete selected LUT (删除所选 LUT)**. The confirmation displays the filename. You can browse the Negative-Auto folder, other top-level categories, and LUTs in the FENESTRA root. The picker supports pagination and refresh. To delete the active LUT, first set **Select LUT** to **Off**. After switching slots, return to the folder list to refresh it.
 
-去色罩以本张照片的片基为零密度参考，在近似线性 RGB 中把透射率换算成相对光学密度。测光和反转曲线参考 NegPy 的中性暗房印相模型，针对 Z8 的 sRGB JPEG 和 3D LUT 用定点计算实现。原片的曝光、白平衡和相机色彩处理都会影响结果。LUT 做全局颜色变换，裁剪片边仍由构图决定。相机原有 LUT 管线可影响预览和 JPEG，NEF 数据保持原样。
+### How base sampling works
 
-## 从源码构建
+The plugin streams baseline JPEG data and accumulates color statistics at reduced resolution, so it can analyze a 45 MP frame without holding the decoded image in RAM. It looks for a continuous strip of orange film base beside sprocket holes, excludes holes, holder edges, and outlier patches, and averages the remaining areas. If sprocket holes are absent, it tries an edge estimate and labels it as such. If the evidence is insufficient, retake the photo with more film edge visible. Picture content that resembles the film base can still fool the edge estimate.
 
-在 Linux 上准备 Git、Bash、Python 3 和支持 AArch64 的 Clang / LLD（已用 21 验证）。构建单独的 WLM 不需要尼康固件文件。
+The measured film base defines zero density. The plugin converts transmission to relative optical density in approximate linear RGB and implements a fixed-point version of metering and inversion informed by NegPy's neutral darkroom print model. Exposure, white balance, and the camera's JPEG processing all affect the result. The LUT transforms colors across the frame. Frame the negative as you want it to appear in the final image. The camera's LUT pipeline applies to the preview and JPEG, and leaves NEF data intact.
+
+## Build from source
+
+On Linux, install Git, Bash, Python 3, and Clang/LLD with AArch64 support. The build was verified with LLVM 21. The standalone WLM can be built without a Nikon firmware image.
 
 ```sh
 git clone https://github.com/Ackermancxy/z8-negative-auto.git
@@ -35,8 +39,8 @@ git -C r7-sdk checkout --detach 8d18ee5be3dab774b69e6034f6c20e57435cd72e
 ./build-wlm
 ```
 
-产物在 `build/negative_auto.wlm`，校验信息在 `build/module.json`。可以用 `Z8_SDK` 指定一个可写的同版本 SDK 目录，或用 `Z8_PYTHON` 指定 Python。构建脚本会在 SDK 的 `modules/negative_auto` 建立编译目录。
+The module is in `build/negative_auto.wlm`, with checksum and build details in `build/module.json`. Set `Z8_SDK` to use a writable SDK checkout at the same revision, or `Z8_PYTHON` to choose a Python executable. The build script stages the module source under `modules/negative_auto` in the SDK checkout.
 
-可选的电脑回归测试需要 Pillow 和 Clang。在上述 SDK 就绪后运行 `./tests/run-workflow`。测试生成两张合成负片，模拟界面和双卡 IO，覆盖 JPG 搜索、LUT 导出和删除流程。写卡前也用实拍的 45MP JPG 跑过同一流程。LUT 管理页和删除操作目前完成了电脑模拟测试，尚未在真机上验收。
+Optional host regression tests use Clang and Pillow. With the SDK in place, run `./tests/run-workflow`. It generates two synthetic negatives and simulates the user interface and card I/O to test JPEG discovery, LUT export, and deletion. The same workflow was also exercised with a real 45 MP JPEG. The LUT Manager has passed host tests and is awaiting on-camera validation.
 
-原创模块源码使用 MIT 许可，各依赖和参考项目保留各自条款。[依赖、出处和许可](THIRD_PARTY_NOTICES.md)
+The original module source is MIT-licensed. Dependencies and reference projects retain their own terms. [Dependencies, credits, and licenses](THIRD_PARTY_NOTICES.md)
