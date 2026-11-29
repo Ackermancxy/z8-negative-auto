@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -euo pipefail
+project=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+cd -- "$project"
+sdk=${Z8_SDK:-$project/r7-sdk}
+lut="$sdk/research/z8-live/build-tools/livediag/feat-onemov/v71r7-lut-preview/work/lut_core"
+test_dir=$(mktemp -d)
+trap 'rm -r -- "$test_dir"' EXIT
+python=${Z8_PYTHON:-python3}
+"$python" tests/fixture.py "$test_dir/a.jpg" 0 8280
+"$python" tests/fixture.py "$test_dir/b.jpg" 1
+"${CC:-clang}" -std=c11 -O2 -g -fsanitize=address,undefined \
+    -I "$sdk/include" -I "$lut" module.c source.c card.c manage.c preview.c sample.c \
+    negative.c meter.c vendor/picojpeg.c "$lut/cube.c" tests/workflow.c -o "$test_dir/workflow"
+UBSAN_OPTIONS=halt_on_error=1 "$test_dir/workflow" "$test_dir/a.jpg" "$test_dir/b.jpg" "$@"

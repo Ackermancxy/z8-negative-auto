@@ -1,0 +1,6 @@
+/build/
+/r7-sdk/
+/references/
+__pycache__/
+*.o
+*.wlm
