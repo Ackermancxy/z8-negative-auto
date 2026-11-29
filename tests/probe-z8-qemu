@@ -55,15 +55,13 @@ def main():
         path.write_text(original.replace(STOCK, R7))
 
     # The upstream stock probe waits for the LCD before sending any input.
-    # Wake r7 first, then wait for scanout before the first menu contact.
+    # Let r7 receive the wake contact even when scanout is still blank.
     probe_path = tools / "z8_capture_probe.py"
     probe = probe_path.read_text()
-    gate = "if eligible and (index==0 or (args.wait_liveview"
     ready = "eligible=display_ready(lcd)"
-    if probe.count(gate) != 1 or probe.count(ready) != 1:
+    if probe.count(ready) != 1:
         parser.error("unexpected contact loop in z8_capture_probe.py")
-    probe_path.write_text(probe.replace(gate, "if eligible and (index in (0, 2) or (args.wait_liveview")
-                          .replace(ready, "eligible=index == 0 or display_ready(lcd)"))
+    probe_path.write_text(probe.replace(ready, "eligible=index == 0 or display_ready(lcd)"))
 
     raw = output / "input.raw"
     subprocess.run([sys.executable, "-B", str(tools / "make_cmos.py"), "--output", str(raw)], check=True)
