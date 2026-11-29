@@ -14,3 +14,4 @@
 
 - **Pillow**（HPND）用于生成测试 JPEG。`tests/workflow.c` 使用上游 **fenestra-z8** 附带的 C 解析器来验证导出文件。[Pillow](https://github.com/python-pillow/Pillow/blob/main/LICENSE)
 - **NumPy**（BSD-3-Clause）用于电脑端的颜色比较。**QEMU** 用户态模拟用于补充验证 AArch64 程序，QEMU 主体使用 GPL-2.0。它们都不参与机内运行。[NumPy](https://github.com/numpy/numpy/blob/main/LICENSE.txt) · [QEMU](https://www.qemu.org/docs/master/about/license.html)
+- **YCX81/z8-qemu** 用于可选的 Z8 整机启动测试，基于 WonderLantern/z9-qemu 和 QEMU 10.2.4。已核对的公开源码提交为 `7e1d0d80a88d10ea72dec2cbc56abf01fb53e12d`。上游模拟器的移植代码和测试工具采用 GPL-2.0-or-later，并从上游单独取得。虚拟卡准备还使用 **exfatprogs**（GPL-2.0-or-later）格式化并检查卡镜像。[z8-qemu 与许可证声明](https://github.com/YCX81/z8-qemu/blob/7e1d0d80a88d10ea72dec2cbc56abf01fb53e12d/NOTICE.md) · [exfatprogs](https://github.com/exfatprogs/exfatprogs)

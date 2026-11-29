@@ -43,4 +43,8 @@ git -C r7-sdk checkout --detach 8d18ee5be3dab774b69e6034f6c20e57435cd72e
 
 可选的电脑回归测试需要 Pillow 和 Clang。在上述 SDK 就绪后运行 `./tests/run-workflow`。测试生成两张合成负片，模拟界面和双卡 IO，覆盖 JPG 搜索、LUT 导出和删除流程。写卡前也用实拍的 45MP JPG 跑过同一流程。LUT 管理页和删除操作目前完成了电脑模拟测试，尚未在真机上验收。
 
+## Z8 整机模拟
+
+可用 YCX81 的 `z8-qemu` 做整机启动测试。脚本会把 WLM 和合成负片放进一张虚拟卡。公开版模拟器通过了机型自检，r7 也显示了原生拍摄界面。插件菜单、LUT 导出和删除仍待整机模拟验证。[模拟环境与复跑命令](docs/z8-qemu.md)
+
 原创模块源码使用 MIT 许可，各依赖和参考项目保留各自条款。[依赖、出处和许可](THIRD_PARTY_NOTICES.md)

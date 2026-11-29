@@ -43,4 +43,8 @@ The module is in `build/negative_auto.wlm`, with checksum and build details in `
 
 Optional host regression tests use Clang and Pillow. With the SDK in place, run `./tests/run-workflow`. It generates two synthetic negatives and simulates the user interface and card I/O to test JPEG discovery, LUT export, and deletion. The same workflow was also exercised with a real 45 MP JPEG. The LUT Manager has passed host tests and is awaiting on-camera validation.
 
+## Z8 emulation
+
+Use YCX81's `z8-qemu` for an optional whole-camera boot probe. The test card includes the WLM and a synthetic negative. The public emulator passed the machine check, and the r7 guest rendered the native shooting overlay. The Negative Auto menu and LUT workflow still await whole-guest verification. [Setup and test commands](docs/z8-qemu.md)
+
 The original module source is MIT-licensed. Dependencies and reference projects retain their own terms. [Dependencies, credits, and licenses](THIRD_PARTY_NOTICES.md)

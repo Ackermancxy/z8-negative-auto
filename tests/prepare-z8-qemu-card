@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# != 4 ]]; then
+    echo "Usage: $0 Z8_QEMU_DIR R7_FENESTRA_DIR NEGATIVE_AUTO_WLM NEW_RUN_DIR" >&2
+    exit 2
+fi
+
+project=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+qemu_tools=$(realpath -e -- "$1")/tools
+card_files=$(realpath -e -- "$2")
+module=$(realpath -e -- "$3")
+run=$(realpath -m -- "$4")
+python=${Z8_PYTHON:-python3}
+runtime_files=(STARTUP-Z8.0 filmsim.wlm livephoto.wlm lut.wlm slotcard.wlm portrait.wlm)
+
+for file in "${runtime_files[@]}"; do
+    test -f "$card_files/$file"
+done
+test -f "$module"
+test -f "$qemu_tools/virtual_recording_card.py"
+mkdir -- "$run"
+mount_dir="$run/volume-mount"
+mkdir -- "$mount_dir"
+
+PYTHONPATH="$qemu_tools" "$python" -B - "$run" <<'PY'
+from pathlib import Path
+import sys
+from virtual_recording_card import create
+
+create(Path(sys.argv[1]) / "card.raw", "exfat")
+PY
+
+volume="$run/card-initial-volume.raw"
+sudo mount -t exfat -o "loop,uid=$(id -u),gid=$(id -g),nodev,nosuid,noexec" "$volume" "$mount_dir"
+trap 'sudo umount "$mount_dir"' EXIT
+mkdir -- "$mount_dir/FENESTRA" "$mount_dir/DCIM"
+mkdir -- "$mount_dir/DCIM/100NCZ_8"
+for file in "${runtime_files[@]}"; do
+    cp -- "$card_files/$file" "$mount_dir/FENESTRA/"
+done
+if [[ -f "$card_files/ZF_GRAIN.BIN" ]]; then
+    cp -- "$card_files/ZF_GRAIN.BIN" "$mount_dir/FENESTRA/"
+fi
+cp -- "$module" "$mount_dir/FENESTRA/negative_auto.wlm"
+"$python" "$project/tests/fixture.py" "$mount_dir/DCIM/100NCZ_8/DSC_0001.JPG" 0 1200
+sync -f "$mount_dir"
+sudo umount "$mount_dir"
+trap - EXIT
+fsck.exfat -n "$volume"
+
+# Copy the seeded partition back behind the MBR. Copy only allocated extents.
+PYTHONPATH="$qemu_tools" "$python" -B - "$run" <<'PY'
+import os
+from pathlib import Path
+import struct
+import sys
+from virtual_recording_card import extents
+
+run = Path(sys.argv[1])
+with (run / "card-initial-volume.raw").open("rb", buffering=0) as volume, (run / "card.raw").open("r+b") as card:
+    mbr = card.read(512)
+    if mbr[510:] != b"\x55\xaa" or mbr[450] != 7:
+        raise ValueError("Invalid exFAT card partition table")
+    offset, length = (field * 512 for field in struct.unpack_from("<II", mbr, 454))
+    if length != os.fstat(volume.fileno()).st_size or offset + length != os.fstat(card.fileno()).st_size:
+        raise ValueError("Unexpected virtual card geometry")
+    for start, end in extents(volume, length):
+        volume.seek(start)
+        card.seek(offset + start)
+        while volume.tell() < end:
+            card.write(volume.read(min(1024 * 1024, end - volume.tell())))
+    card.flush()
+    os.fsync(card.fileno())
+PY
+
+"$python" -B "$qemu_tools/inspect_virtual_exfat.py" "$volume" > "$run/card-catalog.json"
+sha256sum "$module" | cut -d ' ' -f 1 > "$run/module-sha256.txt"
+printf 'QEMU virtual card: %s\n' "$run/card.raw"

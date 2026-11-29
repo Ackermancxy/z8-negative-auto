@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""Boot a pinned r7 MAIN with a prepared card and send MENU via z8-qemu."""
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+STOCK = "2b43a31c9de838f84b12416de4348a7004e65be07f853ec56ec2b10f3a8e3853"
+R7 = "362ee2a5491859a762b35ed8459cf22c212ae5babb38915daa15e3b801533c8a"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("source", "qemu", "firmware", "card", "output"):
+        parser.add_argument(f"--{name}", type=Path, required=True)
+    parser.add_argument("--seconds", type=int, default=300, choices=range(15, 601), metavar="15..600")
+    parser.add_argument("--menu-actions", default="menu", help="Comma-separated z8-qemu contacts")
+    args = parser.parse_args()
+    source, qemu, image, card = (
+        path.resolve(strict=True) for path in (args.source, args.qemu, args.firmware, args.card)
+    )
+    with image.open("rb") as stream:
+        if image.stat().st_size != 81807709 or hashlib.file_digest(stream, "sha256").hexdigest() != R7:
+            parser.error("expected the exact V71.7-r7 MAIN image")
+    if not card.is_file():
+        parser.error("provide a regular card.raw image created by prepare-z8-qemu-card")
+    with card.open("rb") as stream:
+        mbr = stream.read(512)
+    if mbr[510:] != b"\x55\xaa" or mbr[450] != 7:
+        parser.error("expected a partitioned exFAT card image")
+
+    output = args.output.resolve()
+    output.mkdir()
+    launcher = output / "launcher"
+    launcher.mkdir()
+    for folder in ("profiles", "tools"):
+        shutil.copytree(source / folder, launcher / folder, ignore=shutil.ignore_patterns("__pycache__"))
+    tools = launcher / "tools"
+    # Upstream launchers pin stock C3.11. Reuse their boot bindings locally
+    # for the exact r7 image checked above, leaving the upstream tree intact.
+    for path in (
+        launcher / "profiles/z8-c311.json",
+        launcher / "profiles/z8-c311-bindings.json",
+        launcher / "profiles/z8-c311-capture.json",
+        launcher / "profiles/z8-model-properties.json",
+        tools / "z8_resources.py",
+    ):
+        original = path.read_text()
+        if STOCK not in original:
+            parser.error(f"unexpected stock profile in {path.name}")
+        path.write_text(original.replace(STOCK, R7))
+
+    # The upstream stock probe waits for the LCD before sending any input.
+    # Wake r7 first, then wait for scanout before the first menu contact.
+    probe_path = tools / "z8_capture_probe.py"
+    probe = probe_path.read_text()
+    gate = "if eligible and (index==0 or (args.wait_liveview"
+    ready = "eligible=display_ready(lcd)"
+    if probe.count(gate) != 1 or probe.count(ready) != 1:
+        parser.error("unexpected contact loop in z8_capture_probe.py")
+    probe_path.write_text(probe.replace(gate, "if eligible and (index in (0, 2) or (args.wait_liveview")
+                          .replace(ready, "eligible=index == 0 or display_ready(lcd)"))
+
+    raw = output / "input.raw"
+    subprocess.run([sys.executable, "-B", str(tools / "make_cmos.py"), "--output", str(raw)], check=True)
+    sys.path.insert(0, str(tools))
+    import virtual_recording_card
+    import z8_capture_probe
+
+    def seed_card(path, filesystem):
+        if filesystem != "exfat" or path != output / "guest/capture-card.raw" or path.exists():
+            raise ValueError("expected a fresh guest exFAT card path")
+        subprocess.run(["cp", "--sparse=always", "--", str(card), str(path)], check=True)
+        return {"path": str(path), "source": "copy of the prepared Negative Auto test card"}
+
+    virtual_recording_card.create = seed_card
+    sys.argv = [
+        str(tools / "z8_capture_probe.py"), "--firmware", str(image), "--qemu", str(qemu),
+        "--raw", str(raw), "--output", str(output / "guest"), "--seconds", str(args.seconds), "--card",
+        "--rtc-status", "--menu-only", "--menu-actions", args.menu_actions,
+    ]
+    z8_capture_probe.main()
+
+    from PIL import Image
+
+    with Image.open(output / "guest/final.ppm") as frame:
+        lcd_has_pixels = frame.convert("RGB").getbbox() is not None
+    (output / "probe-summary.json").write_text(json.dumps({
+        "lcd_has_pixels_after_menu": lcd_has_pixels,
+        "negative_auto_menu_verified": False,
+    }, indent=2) + "\n")
+    if not lcd_has_pixels:
+        sys.exit("r7 probe ended with a blank LCD; see guest/result.json and guest/stderr.log")
+    print("LCD has pixels after MENU. Confirm Fenestra and Negative Auto in the guest manually.")
+
+
+if __name__ == "__main__":
+    main()
