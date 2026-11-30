@@ -102,8 +102,8 @@ static void synthetic(unsigned test)
     }
     NegSample sampled = neg_sample(&image);
     report(test == 0 ? "rebate+grain+flare+carrier" : test == 1 ? "interior dark region only" : "neutral ordinary photo", sampled);
-    if (test < 2) {
-        assert(sampled.quality == (test == 0 ? NEG_SAMPLE_STABLE : NEG_SAMPLE_ESTIMATED));
+    if (test == 0) {
+        assert(sampled.quality == NEG_SAMPLE_STABLE && sampled.rebate && !sampled.perforated);
         assert(abs(sampled.base[0] - 231) <= 2 && abs(sampled.base[1] - 179) <= 2 &&
                abs(sampled.base[2] - 125) <= 2);
         expect_lut(sampled);

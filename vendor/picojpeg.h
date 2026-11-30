@@ -122,6 +122,11 @@ unsigned char pjpeg_decode_init(pjpeg_image_info_t *pInfo, pjpeg_need_bytes_call
 // Not thread safe.
 unsigned char pjpeg_decode_mcu(void);
 
+/* Negative Auto extension. Blocks are delivered in JPEG zig-zag order,
+ * before dequantization. The hook runs only during a synchronous MCU decode. */
+typedef unsigned char (*pjpeg_block_callback_t)(void *context, unsigned component, const short *coefficients);
+void pjpeg_set_block_callback(pjpeg_block_callback_t callback, void *context);
+
 #ifdef __cplusplus
 }
 #endif

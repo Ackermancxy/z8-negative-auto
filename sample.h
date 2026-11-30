@@ -15,13 +15,17 @@ typedef struct {
     uint8_t x, y, width, height, rgb[3], pixels;
 } NegSampleRegion;
 
+typedef struct { unsigned left, top, right, bottom; } NegRect;
+
 typedef struct {
     NegSampleQuality quality;
     uint8_t base[3];
     uint16_t span_q12;
     NegMeter meter;
     unsigned patches, pixels, edge_patches, spread, x, y;
-    bool perforated, rail;
+    bool perforated, rail, rebate;
+    NegRect picture, strip;
+    unsigned crop_edges;
     NegSampleRegion regions[NEG_SAMPLE_REGIONS];
 } NegSample;
 

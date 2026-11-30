@@ -1,5 +1,6 @@
 #include "preview.h"
 #include "linear.h"
+#include "crop.h"
 
 enum { MCU_RESERVE = 4096, MCU_SLICE = 2048, ROW_SLICE = 24 };
 
@@ -39,7 +40,7 @@ static bool tiff_tag(const uint8_t *data, size_t n, size_t ifd, bool le,
     return false;
 }
 
-static uint64_t exif_time(const uint8_t *data, size_t n)
+static uint64_t exif_time(NegJpegReader *jpeg, const uint8_t *data, size_t n)
 {
     if (n < 26u || data[0] != 'E' || data[1] != 'x' || data[2] != 'i' ||
         data[3] != 'f' || data[4] || data[5]) return 0;
@@ -49,6 +50,10 @@ static uint64_t exif_time(const uint8_t *data, size_t n)
     if ((!le && !(data[0] == 'M' && data[1] == 'M')) || word(data + 2, le) != 42u) return 0;
     size_t ifd = dword(data + 4u, le);
     uint32_t inner, offset;
+    if (tiff_tag(data, n, ifd, le, 0x0112u, 3u, 1u, &offset)) {
+        unsigned orientation = le ? offset & 65535u : offset >> 16;
+        if (orientation >= 1u && orientation <= 8u) jpeg->orientation = (uint8_t)orientation;
+    }
     if (!(tiff_tag(data, n, ifd, le, 0x8769u, 4u, 1u, &inner) &&
           tiff_tag(data, n, inner, le, 0x9003u, 2u, 20u, &offset)) &&
         !tiff_tag(data, n, ifd, le, 0x132u, 2u, 20u, &offset)) return 0;
@@ -70,6 +75,8 @@ void neg_jpeg_reset(NegJpegReader *jpeg)
 {
     jpeg->position = jpeg->header_size = jpeg->header_at = 0;
     jpeg->time = 0;
+    jpeg->orientation = 1;
+    jpeg->crop = 0;
     jpeg->x = jpeg->y = jpeg->rows_done = 0;
     jpeg->scan = jpeg->started = jpeg->eoi = jpeg->padded = false;
 }
@@ -99,7 +106,7 @@ NegJpegResult neg_jpeg_header(NegJpegReader *jpeg, const uint8_t *data, size_t s
             jpeg->reduced = w > 512u || h > 512u;
         }
         if (marker == 0xe1u && !jpeg->time) {
-            jpeg->time = exif_time(data + at + 2u, length - 2u);
+            jpeg->time = exif_time(jpeg, data + at + 2u, length - 2u);
         }
         if (marker == 0xc0u || marker == 0xc4u || marker == 0xdbu ||
             marker == 0xddu || marker == 0xdau) {
@@ -180,6 +187,7 @@ NegJpegResult neg_jpeg_step(NegJpegReader *jpeg, const uint8_t *data, size_t siz
     jpeg->final = final || jpeg->eoi;
     if (!jpeg->started) {
         if (!jpeg->final && size - jpeg->position < MCU_RESERVE) return JPEG_MORE;
+        pjpeg_set_block_callback(0, 0);
         unsigned rc = pjpeg_decode_init(&jpeg->info, fill, jpeg, (uint8_t)jpeg->reduced);
         if (rc || jpeg->info.m_width < 32 || jpeg->info.m_height < 32) return JPEG_INVALID;
         unsigned unit = jpeg->reduced ? 8u : 1u;
@@ -189,14 +197,27 @@ NegJpegResult neg_jpeg_step(NegJpegReader *jpeg, const uint8_t *data, size_t siz
         jpeg->step = (max + NEG_PREVIEW_MAX_W - 1u) / NEG_PREVIEW_MAX_W;
         jpeg->width = (w + jpeg->step - 1u) / jpeg->step;
         jpeg->height = (h + jpeg->step - 1u) / jpeg->step;
-        for (unsigned i = 0; i < jpeg->width * jpeg->height; ++i) cells[i] = (Cell){0};
+        if (jpeg->crop) {
+            if (!neg_crop_header(jpeg->crop, jpeg)) return JPEG_FORMAT;
+            pjpeg_set_block_callback(neg_crop_block, jpeg->crop);
+        } else {
+            for (unsigned i = 0; i < jpeg->width * jpeg->height; ++i) cells[i] = (Cell){0};
+        }
         jpeg->started = true;
     }
     unsigned w = (unsigned)jpeg->info.m_width, h = (unsigned)jpeg->info.m_height;
-    for (unsigned i = 0; i < MCU_SLICE && jpeg->y < h; ++i) {
+    unsigned slice = jpeg->crop ? 96u : MCU_SLICE;
+    for (unsigned i = 0; i < slice && jpeg->y < h; ++i) {
         if (!jpeg->final && size - jpeg->position < MCU_RESERVE) return JPEG_MORE;
+        if (jpeg->crop) {
+            NegCrop *c = jpeg->crop;
+            if (c->length >= NEG_CROP_FLUSH) return JPEG_PAUSE;
+            c->writing_mcu = jpeg->x >= c->bounds.left && jpeg->x < c->bounds.right &&
+                             jpeg->y >= c->bounds.top && jpeg->y < c->bounds.bottom;
+            c->mcus += c->writing_mcu;
+        }
         if (pjpeg_decode_mcu()) return JPEG_INVALID;
-        collect(jpeg);
+        if (!jpeg->crop) collect(jpeg);
         jpeg->x += (unsigned)jpeg->info.m_MCUWidth;
         if (jpeg->x >= w) {
             jpeg->x = 0;
@@ -205,6 +226,7 @@ NegJpegResult neg_jpeg_step(NegJpegReader *jpeg, const uint8_t *data, size_t siz
     }
     if (jpeg->y < h) return JPEG_PAUSE;
     if (!jpeg->eoi) return final ? JPEG_INVALID : JPEG_MORE;
+    if (jpeg->crop) return neg_crop_end(jpeg->crop) ? JPEG_READY : JPEG_INVALID;
     unsigned end = jpeg->rows_done + ROW_SLICE;
     if (end > jpeg->height) end = jpeg->height;
     for (; jpeg->rows_done < end; ++jpeg->rows_done) {

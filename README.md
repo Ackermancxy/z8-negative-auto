@@ -8,6 +8,8 @@ Photograph a color negative and let the Z8 analyze the JPEG. Negative Auto looks
 
 ## Install
 
+The photo picker, crop tools, and preview with color adjustments are available in the [v0.6.0-rc.1 test build](https://github.com/Ackermancxy/z8-negative-auto/releases/tag/v0.6.0-rc.1).
+
 This plugin targets **Nikon Z8 C3.11 with Fenestra V71.7-r7** and its built-in 3D LUT support. Copy `negative_auto.wlm` into `FENESTRA/` on the memory card and restart the camera. Check **Setup Menu → Fenestra → Plugin Manager**. Keep the existing `lut.wlm`. To upgrade, replace the previous `negative_auto.wlm` in the same folder. [Download the WLM](https://github.com/Ackermancxy/z8-negative-auto/releases/latest/download/negative_auto.wlm) · [Release notes and checksum](https://github.com/Ackermancxy/z8-negative-auto/releases/latest)
 
 ## Use it on the camera
@@ -17,13 +19,23 @@ This plugin targets **Nikon Z8 C3.11 with Fenestra V71.7-r7** and its built-in 3
 3. Review the film-base RGB, sample count, and density range. Pick soft, standard, or high contrast, then choose **Export LUT (写出 LUT)**. The plugin writes a file named like `NC1_XXXXXXXX.cube` to `FENESTRA/LUTS/Negative-Auto/` on the card used by **Select LUT**.
 4. Open **Photo Shooting Menu → Select LUT → Negative-Auto**, choose the new file, and take the positive JPEG. Rescan and generate a fresh LUT when the negative, backlight, exposure, or white balance changes.
 
+After scanning, **Choose photo (选择照片)** lists up to 48 recent JPEGs from the scanned slots, grouped into pages. Each entry shows the slot, folder, and filename. Picking a file analyzes that frame again. The **Preview and color tuning (预览与色彩微调)** page offers brightness, warmth, green–magenta tint, and saturation. Open **View positive preview (查看转正预览)** to inspect the effect on the selected photo. Go back to change the settings and return to the preview. **Export LUT (写出 LUT)** includes the current adjustments and contrast.
+
+### Crop a captured JPEG
+
+Open **Auto crop (自动裁切)** after scanning or choosing a photo. Select **Image only (只保留画面)** to remove the detected film borders, or **Keep film edges and sprockets (保留片边和齿孔)** to retain the film strip and trim the detected holder. Use **View crop outline (查看裁切边框)** to check the result before saving. An edge without sufficient evidence stays in the picture.
+
+**Save cropped JPG (另存裁切 JPG)** writes a separate copy to `FENESTRA/Negative-Auto-JPG/` on the source card, then reads the copy back to verify it. The crop works on baseline JPEG blocks without requantization. It rounds outward at block boundaries and preserves orientation. Other EXIF metadata and the embedded thumbnail are omitted. The crop preserves the selected JPEG's colors.
+
+Originals are kept by default. Once a new crop has been saved and verified, **Delete original JPG (删除原图 JPG)** lets you confirm removal of that JPEG. The plugin checks that the original still matches the scanned file. Protected files and RAW files are kept.
+
 ### Manage LUT files
 
 Open **Negative Auto → LUT Manager (LUT 管理)**, choose a folder and a file, then select **Delete selected LUT (删除所选 LUT)**. The confirmation displays the filename. You can browse the Negative-Auto folder, other top-level categories, and LUTs in the FENESTRA root. The picker supports pagination and refresh. To delete the active LUT, first set **Select LUT** to **Off**. After switching slots, return to the folder list to refresh it.
 
 ### How base sampling works
 
-The plugin streams baseline JPEG data and accumulates color statistics at reduced resolution, so it can analyze a 45 MP frame without holding the decoded image in RAM. It looks for a continuous strip of orange film base beside sprocket holes, excludes holes, holder edges, and outlier patches, and averages the remaining areas. If sprocket holes are absent, it tries an edge estimate and labels it as such. If the evidence is insufficient, retake the photo with more film edge visible. Picture content that resembles the film base can still fool the edge estimate.
+The plugin streams baseline JPEG data and accumulates color statistics at reduced resolution, so it can analyze a 45 MP frame without holding the decoded image in RAM. It looks for a continuous strip of orange film base with a clear transition into the picture, excludes open sprocket holes and outliers, and averages the remaining regions. A partly visible edge can provide enough evidence even when no holes are visible. The screen distinguishes continuous-film-edge results from weaker estimates. If the evidence is insufficient, retake the photo with more unexposed film edge visible.
 
 The measured film base defines zero density. The plugin converts transmission to relative optical density in approximate linear RGB and implements a fixed-point version of metering and inversion informed by NegPy's neutral darkroom print model. Exposure, white balance, and the camera's JPEG processing all affect the result. The LUT transforms colors across the frame. Frame the negative as you want it to appear in the final image. The camera's LUT pipeline applies to the preview and JPEG, and leaves NEF data intact.
 

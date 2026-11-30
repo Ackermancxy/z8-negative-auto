@@ -9,7 +9,23 @@ trap 'rm -r -- "$test_dir"' EXIT
 python=${Z8_PYTHON:-python3}
 "$python" tests/fixture.py "$test_dir/a.jpg" 0 8280
 "$python" tests/fixture.py "$test_dir/b.jpg" 1
-"${CC:-clang}" -std=c11 -O2 -g -fsanitize=address,undefined \
+"${CC:-clang}" -std=c11 -O2 -g -UNDEBUG -fsanitize=address,undefined \
     -I "$sdk/include" -I "$lut" module.c source.c card.c manage.c preview.c sample.c \
-    negative.c meter.c vendor/picojpeg.c "$lut/cube.c" tests/workflow.c -o "$test_dir/workflow"
-UBSAN_OPTIONS=halt_on_error=1 "$test_dir/workflow" "$test_dir/a.jpg" "$test_dir/b.jpg" "$@"
+    negative.c meter.c crop.c vendor/picojpeg.c "$lut/cube.c" tests/workflow.c -o "$test_dir/workflow"
+UBSAN_OPTIONS=halt_on_error=1 "$test_dir/workflow" "$test_dir/a.jpg" "$test_dir/b.jpg" "${1:-}" "$test_dir/cropped.jpg"
+"$python" - "$test_dir/b.jpg" "$test_dir/cropped.jpg" <<'PY'
+from PIL import Image
+from sys import argv
+
+with Image.open(argv[1]) as original, Image.open(argv[2]) as cropped:
+    original.load()
+    cropped.load()
+    assert cropped.width < original.width and cropped.height <= original.height
+    assert cropped.quantization == original.quantization
+    expected = original.crop(((original.width - cropped.width) // 2, 0,
+                              (original.width + cropped.width) // 2, cropped.height))
+    a = cropped.crop((2, 2, cropped.width - 2, cropped.height - 2))
+    b = expected.crop((2, 2, expected.width - 2, expected.height - 2))
+    assert a.tobytes() == b.tobytes()
+    print(f"Independent JPEG decode and lossless interior pixels PASS ({cropped.width}×{cropped.height})")
+PY

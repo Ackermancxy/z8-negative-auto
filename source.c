@@ -1,4 +1,6 @@
 #include "source.h"
+#include "storage.h"
+#include "crop.h"
 
 enum { MEM, DIR_OPEN, DIR_NEXT, DIR_CLOSE, FILE_OPEN, FILE_READ, FILE_CLOSE };
 enum { PATH = 0, OUT = 64, DATA = 128, DIR_BYTES = 0x220, DIR_LIMIT = 12000 };
@@ -8,6 +10,8 @@ static const char *const bindings[SRC_BINDINGS] = {
     "camera.card.directory.close", "camera.card.open", "camera.card.read", "camera.card.close",
 };
 static NegPreview image;
+const NegPreview *neg_source_preview(void) { return &image; }
+static bool later(const NegPhoto *a, const NegPhoto *b);
 
 static uint32_t word(const uint8_t *p)
 {
@@ -38,6 +42,19 @@ static int compare(const char *a, const char *b)
         ++b;
     }
     return (unsigned char)*a - (unsigned char)*b;
+}
+
+void neg_source_forget_selected(NegSource *s)
+{
+    const NegPhoto *selected = &s->selected;
+    for (unsigned i = 0; i < s->recent_count; ++i) {
+        const NegPhoto *p = &s->recent[i];
+        if (p->drive != selected->drive || compare(p->folder, selected->folder) ||
+            compare(p->name, selected->name)) continue;
+        --s->recent_count;
+        for (; i < s->recent_count; ++i) s->recent[i] = s->recent[i + 1u];
+        break;
+    }
 }
 
 static bool entry_name(const uint8_t *entry, char name[SRC_NAME])
@@ -86,17 +103,30 @@ static void consider(NegSource *s, const uint8_t *entry)
         (!word(entry + 0x218u) && !word(entry + 0x21cu))) return;
     unsigned file_number = n >= 8u ? number(name + n - 8u, 4u) : 0u;
     NegPhoto *p = &s->current;
+    NegPhoto photo = *p;
+    photo.number = file_number;
+    photo.protected = (flags & 1u) != 0;
+    copy(photo.name, name);
+    unsigned i = s->recent_count;
+    while (i && later(&photo, &s->recent[i - 1u])) {
+        if (i < SRC_RECENT) s->recent[i] = s->recent[i - 1u];
+        --i;
+    }
+    if (i < SRC_RECENT) {
+        s->recent[i] = photo;
+        s->recent_count += s->recent_count < SRC_RECENT;
+    }
     if (!p->name[0] || file_number > p->number ||
         (file_number == p->number && compare(name, p->name) > 0)) {
-        p->number = file_number;
-        copy(p->name, name);
+        *p = photo;
     }
 }
 
 static void reader_reset(NegSource *s)
 {
     s->loaded = s->read_bytes = 0;
-    s->final = false;
+    s->final = s->draining = false;
+    s->hash = UINT64_C(14695981039346656037);
     neg_jpeg_reset(&s->jpeg);
 }
 
@@ -122,11 +152,37 @@ void neg_source_begin(NegSource *s, char drive)
     s->drive = (uint8_t)(drive ? drive : 'A');
     s->fd = -1;
     s->automatic = !drive;
-    s->io_error = false;
+    s->io_error = s->verify_only = false;
+    s->recent_count = 0;
     s->selected = (NegPhoto){0};
     s->sample = (NegSample){0};
     s->bind = s->attempts = 0;
     next_binding(s);
+}
+
+void neg_source_reopen(NegSource *s, NegPhoto photo, NegCrop *crop, bool verify_only)
+{
+    s->current = s->selected = photo;
+    s->drive = photo.drive;
+    s->fd = -1;
+    s->phase = SOURCE_DECODE;
+    s->result = SOURCE_ACTIVE;
+    s->stage = SRC_PATH;
+    s->verify_only = verify_only;
+    s->attempts = 0;
+    s->expected_hash = s->hash;
+    reader_reset(s);
+    s->jpeg.crop = crop;
+    s->draining = verify_only;
+    if (!crop && !verify_only) s->sample = (NegSample){0};
+}
+
+void neg_source_abort(NegSource *s)
+{
+    if (s->fd >= 0) {
+        s->terminal = SOURCE_IO;
+        s->stage = SRC_CLOSE;
+    } else s->result = SOURCE_IO;
 }
 
 static FxResult invoke(NegSource *s, FxSdkClient *client, const FxServiceModule *api,
@@ -187,6 +243,9 @@ FxResult neg_source_submit(NegSource *s, FxSdkClient *client, const FxServiceMod
     case SRC_COPY: return fx_sdk_memory_module(client, api, s->binding[MEM], s->memory,
                            DATA, s->input + s->loaded, s->actual, 1u);
     case SRC_CLOSE: return invoke(s, client, api, FILE_CLOSE, fd, 0, 0, 0);
+    case SRC_DECLARE_REMOVE: return neg_storage_declare(client, api, true);
+    case SRC_BIND_REMOVE: return fx_sdk_open(client, api, NEG_FS_REMOVE, 1u);
+    case SRC_REMOVE: return neg_native_call(client, api, s->remove, native + PATH, 0, 0, 0);
     case SRC_PROCESS:
     case SRC_SAMPLE: return FX_OK;
     }
@@ -198,7 +257,9 @@ static bool later(const NegPhoto *a, const NegPhoto *b)
     if (!b->name[0]) return true;
     if (a->time && b->time && a->time != b->time) return a->time > b->time;
     if (a->folder_number != b->folder_number) return a->folder_number > b->folder_number;
-    return a->number > b->number;
+    if (a->number != b->number) return a->number > b->number;
+    if (a->drive != b->drive) return a->drive < b->drive;
+    return compare(a->name, b->name) > 0;
 }
 
 static void end_slot(NegSource *s)
@@ -232,7 +293,11 @@ static void next_folder(NegSource *s)
 static void finish_file(NegSource *s, SourceResult result)
 {
     if (s->phase == SOURCE_DECODE) {
-        s->result = result;
+        if ((s->jpeg.crop || s->verify_only) && result == SOURCE_DONE && s->hash != s->expected_hash) {
+            s->result = SOURCE_CHANGED;
+        } else if (s->verify_only && result == SOURCE_DONE) {
+            s->stage = s->remove ? SRC_REMOVE : SRC_DECLARE_REMOVE;
+        } else s->result = result;
     } else {
         s->current.time = s->jpeg.time;
         /* Even a damaged newest JPG remains the newest. Report its error
@@ -309,9 +374,12 @@ void neg_source_step(NegSource *s)
         refill(s);
     } else if (result != JPEG_PAUSE) {
         if (result == JPEG_READY) {
-            s->stage = SRC_SAMPLE;
+            s->draining = true;
+            s->loaded = 0;
+            s->stage = s->final ? (s->jpeg.crop ? SRC_CLOSE : SRC_SAMPLE) : SRC_READ;
+            s->terminal = SOURCE_DONE;
         } else {
-            s->terminal = SOURCE_BAD_JPEG;
+            s->terminal = result == JPEG_FORMAT ? SOURCE_FORMAT : SOURCE_BAD_JPEG;
             s->stage = SRC_CLOSE;
         }
     }
@@ -321,6 +389,10 @@ void neg_source_reply(NegSource *s, const FxServiceReply *reply)
 {
     if (reply->result == FX_BUSY && ++s->attempts < 120u) return;
     s->attempts = 0;
+    if (s->stage == SRC_DECLARE_REMOVE && reply->result == FX_STATE) {
+        s->stage = SRC_BIND_REMOVE;
+        return;
+    }
     if (reply->result != FX_OK) {
         error(s);
         return;
@@ -396,21 +468,38 @@ void neg_source_reply(NegSource *s, const FxServiceReply *reply)
         if (reply->bytes != 4u || word(reply->data) > s->requested) error(s);
         else if (!(s->actual = word(reply->data))) {
             s->final = true;
-            s->stage = SRC_PROCESS;
+            s->stage = s->draining ? (s->verify_only || s->jpeg.crop ? SRC_CLOSE : SRC_SAMPLE) : SRC_PROCESS;
+            if (s->draining) s->terminal = SOURCE_DONE;
         } else s->stage = SRC_COPY;
         break;
     case SRC_COPY:
         if (value != s->actual) error(s);
         else {
+            if (s->phase == SOURCE_DECODE) {
+                for (unsigned i = 0; i < s->actual; ++i) {
+                    s->hash ^= s->input[s->loaded + i];
+                    s->hash *= UINT64_C(1099511628211);
+                }
+            }
             s->loaded += s->actual;
             s->read_bytes += s->actual;
-            s->stage = SRC_PROCESS;
+            if (s->draining) {
+                s->loaded = 0;
+                s->stage = SRC_READ;
+            } else s->stage = SRC_PROCESS;
         }
         break;
     case SRC_CLOSE:
         s->fd = -1;
         finish_file(s, value ? SOURCE_IO : s->terminal);
         break;
+    case SRC_DECLARE_REMOVE: s->stage = SRC_BIND_REMOVE; break;
+    case SRC_BIND_REMOVE:
+        s->remove = reply->value[0];
+        if (s->remove) s->stage = SRC_REMOVE;
+        else s->result = SOURCE_IO;
+        break;
+    case SRC_REMOVE: s->result = value ? SOURCE_IO : SOURCE_REMOVED; break;
     case SRC_PROCESS:
     case SRC_SAMPLE: break;
     }

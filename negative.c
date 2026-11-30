@@ -260,6 +260,17 @@ static void grade(const NegCube *cube, const uint16_t logged[3], uint16_t output
     } else {
         for (unsigned c = 0; c < 3u; ++c) output[c] = print_code(cube, c, d[c]);
     }
+    const NegProfile *p = &cube->profile;
+    if (!(p->exposure || p->warmth || p->tint || p->saturation)) return;
+    int32_t y = (2126 * output[0] + 7152 * output[1] + 722 * output[2]) / SCALE;
+    int32_t mid = y * (SCALE - y) / (SCALE / 4);
+    const int32_t shift[3] = {65 * p->warmth + 29 * p->tint,
+        -53 * p->tint, -72 * p->warmth + 29 * p->tint};
+    for (unsigned c = 0; c < 3u; ++c) {
+        int32_t v = output[c] + (output[c] - y) * p->saturation / 8;
+        v += mid * (250 * p->exposure + shift[c]) / SCALE;
+        output[c] = (uint16_t)clip(v, 0, SCALE);
+    }
 }
 
 void neg_rgb(const NegCube *cube, const uint8_t input[3], uint16_t output[3])
@@ -278,6 +289,11 @@ void neg_filename(const NegProfile *profile, char filename[21])
         (uint8_t)profile->span_q12, (uint8_t)(profile->span_q12 >> 8)};
     for (unsigned i = 0; i < sizeof(values); ++i) {
         hash = (hash ^ values[i]) * UINT32_C(16777619);
+    }
+    if (profile->exposure || profile->warmth || profile->tint || profile->saturation) {
+        const int8_t tuning[] = {profile->exposure, profile->warmth, profile->tint, profile->saturation};
+        for (unsigned i = 0; i < sizeof(tuning); ++i)
+            hash = (hash ^ (uint8_t)tuning[i]) * UINT32_C(16777619);
     }
     const NegMeter *m = &profile->meter;
     const uint16_t measured[] = {m->span[0], m->span[1], m->span[2], m->texture, m->anchor,

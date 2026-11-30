@@ -1,37 +1,74 @@
 #include "card.h"
 #include "storage.h"
+#include "crop.h"
 
 enum {
-    MEM, CARD_OPEN, CARD_WRITE, CARD_CLOSE, CARD_RENAME,
+    MEM, CARD_OPEN, CARD_WRITE, CARD_CLOSE, CARD_RENAME, CARD_READ,
     TEMP_AT = 0, FINAL_AT = 64, DONE_AT = 128, PARENT_AT = 136, CATEGORY_AT = 176,
 };
 static const uint32_t NOT_FOUND = UINT32_C(0x80000010);
 static const char *const names[] = {
-    "core.memory", "camera.card.open", "camera.card.write", "camera.card.close", "camera.card.rename",
+    "core.memory", "camera.card.open", "camera.card.write", "camera.card.close", "camera.card.rename", "camera.card.read",
 };
 
 static NegCardStage next_binding(NegCard *card)
 {
-    while (card->service < NEG_IO_HANDLES && card->binding[card->service]) {
+    unsigned needed = card->photo ? NEG_IO_HANDLES : CARD_READ;
+    while (card->service < needed && card->binding[card->service]) {
         ++card->service;
     }
-    if (card->service < NEG_IO_HANDLES) {
+    if (card->service < needed) {
         return IO_BIND_NATIVE;
     }
     if (!card->memory) return IO_BUFFER;
     return card->mkdir ? IO_PATHS : IO_DECLARE_MKDIR;
 }
 
-void neg_card_begin(NegCard *card, const NegProfile *profile, char drive)
+static void start(NegCard *card, char drive)
 {
-    neg_filename(profile, card->filename);
     card->result = NEG_CARD_WRITING;
     card->drive = drive;
     card->service = card->attempts = 0;
     card->size = card->sent = card->rows_queued = card->rows_written = 0;
     card->fd = -1;
     card->failed = false;
+    card->checksum = card->checked = UINT64_C(14695981039346656037);
+    card->total = card->verified = 0;
     card->stage = drive ? next_binding(card) : card->slots ? IO_DRIVE : IO_BIND_SLOTS;
+}
+
+void neg_card_begin(NegCard *card, const NegProfile *profile, char drive)
+{
+    card->photo = false;
+    neg_filename(profile, card->filename);
+    start(card, drive);
+}
+
+void neg_card_begin_photo(NegCard *card, char drive, uint64_t hash, const NegCrop *crop)
+{
+    static const char hex[] = "0123456789ABCDEF";
+    const char suffix[] = ".JPG";
+    hash ^= (uint64_t)crop->bounds.left << 48 | (uint64_t)crop->bounds.top << 32 |
+            (uint64_t)crop->bounds.right << 16 | crop->bounds.bottom;
+    hash = (hash ^ (hash >> 32)) * UINT64_C(1099511628211);
+    card->filename[0] = 'N';
+    for (unsigned i = 0; i < 7u; ++i) card->filename[i + 1u] = hex[(hash >> (24u - 4u * i)) & 15u];
+    for (unsigned i = 0; i < sizeof(suffix); ++i) card->filename[8u + i] = suffix[i];
+    card->photo = true;
+    start(card, drive);
+}
+
+void neg_card_photo_chunk(NegCard *card, NegCrop *crop, bool complete)
+{
+    card->sent = 0;
+    card->size = crop->length;
+    for (unsigned i = 0; i < crop->length; ++i) {
+        card->chunk[i] = (char)crop->data[i];
+        card->checksum = (card->checksum ^ crop->data[i]) * UINT64_C(1099511628211);
+    }
+    card->total += crop->length;
+    crop->length = 0;
+    if (complete && !card->size) card->stage = IO_CLOSE_TEMP;
 }
 
 static FxResult put_paths(NegCard *card, FxSdkClient *client, const FxServiceModule *api)
@@ -40,20 +77,22 @@ static FxResult put_paths(NegCard *card, FxSdkClient *client, const FxServiceMod
         FxMemoryRequest memory;
         char paths[NEG_DATA];
     } packet = {.memory = {.handle = card->memory, .bytes = NEG_DATA, .offset = 0}};
-    const char root[] = "A:\\FENESTRA\\" NEG_LUT_RELATIVE "\\";
-    const char parent[] = "A:\\FENESTRA\\LUTS";
-    for (unsigned i = 0; i < sizeof(parent); ++i) packet.paths[PARENT_AT + i] = parent[i];
-    for (unsigned i = 0; i < sizeof(root) - 1u; ++i) {
+    const char *root = card->photo ? "A:\\FENESTRA\\Negative-Auto-JPG\\" : "A:\\FENESTRA\\" NEG_LUT_RELATIVE "\\";
+    const char *parent = card->photo ? "A:\\FENESTRA" : "A:\\FENESTRA\\LUTS";
+    for (unsigned i = 0; parent[i]; ++i) packet.paths[PARENT_AT + i] = parent[i];
+    unsigned n = 0;
+    while (root[n]) ++n;
+    for (unsigned i = 0; i < n; ++i) {
         packet.paths[TEMP_AT + i] = packet.paths[FINAL_AT + i] = root[i];
-        if (i + 2u < sizeof(root)) packet.paths[CATEGORY_AT + i] = root[i];
+        if (i + 1u < n) packet.paths[CATEGORY_AT + i] = root[i];
     }
     packet.paths[TEMP_AT] = packet.paths[FINAL_AT] = card->drive;
     packet.paths[PARENT_AT] = packet.paths[CATEGORY_AT] = card->drive;
     for (unsigned i = 0; card->filename[i]; ++i) {
-        packet.paths[sizeof(root) - 1u + i] = card->filename[i];
-        packet.paths[FINAL_AT + sizeof(root) - 1u + i] = card->filename[i];
+        packet.paths[n + i] = card->filename[i];
+        packet.paths[FINAL_AT + n + i] = card->filename[i];
     }
-    char *suffix = packet.paths + sizeof(root) - 1u + 12u;
+    char *suffix = packet.paths + n + (card->photo ? 8u : 12u);
     suffix[0] = '.';
     suffix[1] = 't';
     suffix[2] = 'm';
@@ -65,7 +104,7 @@ static FxResult put_paths(NegCard *card, FxSdkClient *client, const FxServiceMod
 
 FxResult neg_card_submit(NegCard *card, NegCube *cube, FxSdkClient *client, const FxServiceModule *api)
 {
-    if (card->stage == IO_COPY && !card->size) {
+    if (!card->photo && card->stage == IO_COPY && !card->size) {
         card->size = neg_cube_emit(cube, card->chunk, sizeof(card->chunk));
         card->sent = 0;
         if (cube->next) card->rows_queued = cube->next - 1u;
@@ -104,6 +143,13 @@ FxResult neg_card_submit(NegCard *card, NegCube *cube, FxSdkClient *client, cons
     case IO_WRITE:
         return neg_native_call(client, api, card->binding[CARD_WRITE], (uint32_t)card->fd,
                     native + NEG_DATA + card->sent, card->size - card->sent, native + DONE_AT);
+    case IO_READ_VERIFY:
+        return neg_native_call(client, api, card->binding[CARD_READ], (uint32_t)card->fd,
+                               native + NEG_DATA, sizeof(card->chunk), native + DONE_AT);
+    case IO_VERIFY_COPY:
+        return fx_sdk_memory_module(client, api, card->binding[MEM], card->memory, NEG_DATA,
+                                    card->chunk, card->actual, 1u);
+    case IO_VERIFY_COUNT:
     case IO_COUNT: {
         FxMemoryRequest request = {.handle = card->memory, .offset = DONE_AT, .bytes = 4};
         return fx_sdk_platform(client, api, FX_BIND_CALL, card->binding[MEM], FX_MEMORY_READ,
@@ -119,12 +165,12 @@ FxResult neg_card_submit(NegCard *card, NegCube *cube, FxSdkClient *client, cons
     return FX_ARGUMENT;
 }
 
-static void fail(NegCard *card)
+void neg_card_abort(NegCard *card)
 {
     if (card->fd >= 0 && card->stage != IO_CLOSE_EXISTING &&
         card->stage != IO_CLOSE_TEMP && card->stage != IO_CLOSE_FINAL) {
         card->failed = true;
-        card->stage = IO_CLOSE_TEMP;
+        card->stage = card->stage >= IO_READ_VERIFY ? IO_CLOSE_FINAL : IO_CLOSE_TEMP;
     } else {
         card->fd = -1;
         card->result = NEG_CARD_ERROR;
@@ -145,7 +191,7 @@ void neg_card_reply(NegCard *card, const FxServiceReply *reply)
         if (card->stage == IO_DRIVE || card->stage == IO_BIND_SLOTS) {
             card->result = NEG_CARD_SELECT;
         } else {
-            fail(card);
+            neg_card_abort(card);
         }
         return;
     }
@@ -170,7 +216,7 @@ void neg_card_reply(NegCard *card, const FxServiceReply *reply)
             card->binding[card->service] = reply->value[0];
             card->stage = next_binding(card);
         } else {
-            fail(card);
+            neg_card_abort(card);
         }
         break;
     case IO_BUFFER:
@@ -179,7 +225,7 @@ void neg_card_reply(NegCard *card, const FxServiceReply *reply)
             card->native = reply->value[1];
             card->stage = next_binding(card);
         } else {
-            fail(card);
+            neg_card_abort(card);
         }
         break;
     case IO_DECLARE_MKDIR:
@@ -188,7 +234,7 @@ void neg_card_reply(NegCard *card, const FxServiceReply *reply)
     case IO_BIND_MKDIR:
         card->mkdir = reply->value[0];
         if (card->mkdir) card->stage = IO_PATHS;
-        else fail(card);
+        else neg_card_abort(card);
         break;
     case IO_PATHS:
         card->stage = IO_MKDIR_PARENT;
@@ -208,37 +254,37 @@ void neg_card_reply(NegCard *card, const FxServiceReply *reply)
         } else if (result == NOT_FOUND) {
             card->stage = IO_OPEN_TEMP;
         } else {
-            fail(card);
+            neg_card_abort(card);
         }
         break;
     case IO_OPEN_TEMP:
     case IO_VERIFY:
         if ((int32_t)result >= 0) {
             card->fd = (int32_t)result;
-            card->stage = card->stage == IO_OPEN_TEMP ? IO_COPY : IO_CLOSE_FINAL;
+            card->stage = card->stage == IO_OPEN_TEMP ? IO_COPY : card->photo ? IO_READ_VERIFY : IO_CLOSE_FINAL;
         } else {
-            fail(card);
+            neg_card_abort(card);
         }
         break;
     case IO_COPY:
         if (result == card->size) {
             card->stage = IO_WRITE;
         } else {
-            fail(card);
+            neg_card_abort(card);
         }
         break;
     case IO_WRITE:
         if (result == 0u) {
             card->stage = IO_COUNT;
         } else {
-            fail(card);
+            neg_card_abort(card);
         }
         break;
     case IO_COUNT: {
         const uint8_t *b = reply->data;
         uint32_t done = (uint32_t)b[0] | (uint32_t)b[1] << 8 | (uint32_t)b[2] << 16 | (uint32_t)b[3] << 24;
         if (reply->bytes != 4u || !done || done > card->size - card->sent) {
-            fail(card);
+            neg_card_abort(card);
             break;
         }
         card->sent += done;
@@ -251,12 +297,38 @@ void neg_card_reply(NegCard *card, const FxServiceReply *reply)
         }
         break;
     }
+    case IO_READ_VERIFY:
+        if (result) neg_card_abort(card);
+        else card->stage = IO_VERIFY_COUNT;
+        break;
+    case IO_VERIFY_COUNT: {
+        const uint8_t *b = reply->data;
+        unsigned count = (unsigned)b[0] | (unsigned)b[1] << 8 | (unsigned)b[2] << 16 | (unsigned)b[3] << 24;
+        if (reply->bytes != 4u || count > sizeof(card->chunk) || count > card->total - card->verified) neg_card_abort(card);
+        else if (!count) {
+            card->failed = card->checked != card->checksum || card->total != card->verified;
+            card->stage = IO_CLOSE_FINAL;
+        } else {
+            card->actual = count;
+            card->stage = IO_VERIFY_COPY;
+        }
+        break;
+    }
+    case IO_VERIFY_COPY:
+        if (result != card->actual) neg_card_abort(card);
+        else {
+            for (unsigned i = 0; i < card->actual; ++i)
+                card->checked = (card->checked ^ (uint8_t)card->chunk[i]) * UINT64_C(1099511628211);
+            card->verified += card->actual;
+            card->stage = IO_READ_VERIFY;
+        }
+        break;
     case IO_CLOSE_TEMP:
     case IO_CLOSE_EXISTING:
     case IO_CLOSE_FINAL:
         card->fd = -1;
         if (result || card->failed) {
-            fail(card);
+            neg_card_abort(card);
         } else if (card->stage == IO_CLOSE_TEMP) {
             card->stage = IO_RENAME;
         } else {
@@ -267,7 +339,7 @@ void neg_card_reply(NegCard *card, const FxServiceReply *reply)
         if (result == 0u) {
             card->stage = IO_VERIFY;
         } else {
-            fail(card);
+            neg_card_abort(card);
         }
         break;
     }

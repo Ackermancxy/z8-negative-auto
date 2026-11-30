@@ -12,6 +12,7 @@ typedef struct {
     uint8_t base[3];
     uint8_t white[3];
     uint8_t mode, roll, contrast;
+    int8_t exposure, warmth, tint, saturation;
     uint16_t span_q12;
     NegMeter meter;
 } NegProfile;

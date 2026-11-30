@@ -13,6 +13,7 @@ typedef struct {
 } NegPreview;
 
 typedef enum { JPEG_MORE, JPEG_PAUSE, JPEG_READY, JPEG_INVALID, JPEG_FORMAT } NegJpegResult;
+struct NegCrop;
 typedef struct {
     uint8_t header[NEG_JPEG_HEADER];
     size_t header_at, header_size, position, limit;
@@ -20,7 +21,9 @@ typedef struct {
     uint64_t time;
     pjpeg_image_info_t info;
     unsigned x, y, step, width, height, rows_done;
+    uint8_t orientation;
     bool scan, started, final, eoi, reduced, padded;
+    struct NegCrop *crop;
 } NegJpegReader;
 
 void neg_jpeg_reset(NegJpegReader *jpeg);

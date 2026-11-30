@@ -14,13 +14,13 @@ if [[ -x "$root/toolchains/21/usr/lib/llvm-21/bin/clang" ]]; then
 fi
 owned="$sdk/modules/negative_auto"
 mkdir -p "$owned/vendor"
-cp -- "$project/"{module.c,source.c,source.h,card.c,card.h,storage.h,manage.c,manage.h,negative.c,negative.h,negative_tables.h,meter.c,meter.h,paper_tables.h,sample.c,sample.h,linear.h,preview.c,preview.h,jpeg_decoder.c} "$owned/"
+cp -- "$project/"{module.c,source.c,source.h,card.c,card.h,storage.h,manage.c,manage.h,negative.c,negative.h,negative_tables.h,meter.c,meter.h,paper_tables.h,sample.c,sample.h,linear.h,preview.c,preview.h,crop.c,crop.h,jpeg_decoder.c} "$owned/"
 cp -- "$project/vendor/"{picojpeg.c,picojpeg.h} "$owned/vendor/"
 mkdir -p "$sdk/build" "$project/build"
 run=$(mktemp -d "$sdk/build/negative-auto-XXXXXX")
 "$python" -B "$sdk/host/build_sdk_module.py" "$owned/module.c" \
     --source "$owned/source.c" --source "$owned/card.c" --source "$owned/manage.c" --source "$owned/negative.c" \
-    --source "$owned/sample.c" --source "$owned/meter.c" --source "$owned/preview.c" --source "$owned/jpeg_decoder.c" \
+    --source "$owned/sample.c" --source "$owned/meter.c" --source "$owned/preview.c" --source "$owned/crop.c" --source "$owned/jpeg_decoder.c" \
     --id negative_auto --target z8-c311 --output-dir "$run/wlm" --optimize s \
     --native-stack-bytes 65536 --user-stack-bytes 32768 > "$run/module.json"
 cp -- "$run/module.json" "$run/wlm/negative_auto.wlm" "$project/build/"

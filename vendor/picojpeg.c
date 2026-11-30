@@ -2119,6 +2119,15 @@ static void transformBlockReduce(uint8 mcuBlock)
    }
 }
 //------------------------------------------------------------------------------
+static pjpeg_block_callback_t gBlockCallback;
+static void *gBlockContext;
+
+void pjpeg_set_block_callback(pjpeg_block_callback_t callback, void *context)
+{
+   gBlockCallback = callback;
+   gBlockContext = context;
+}
+
 static uint8 decodeNextMCU(void)
 {
    uint8 status;
@@ -2159,7 +2168,7 @@ static uint8 decodeNextMCU(void)
 
       compACTab = gCompACTab[componentID];
 
-      if (gReduce)
+      if (gReduce && !gBlockCallback)
       {
          // Decode, but throw out the AC coefficients in reduce mode.
          for (k = 1; k < 64; k++)
@@ -2201,6 +2210,9 @@ static uint8 decodeNextMCU(void)
       }
       else
       {
+         int16 coefficients[64] = {0};
+         if (gBlockCallback)
+            coefficients[0] = (int16)dc;
          // Decode and dequantize AC coefficients
          for (k = 1; k < 64; k++)
          {
@@ -2234,7 +2246,10 @@ static uint8 decodeNextMCU(void)
 
                ac = huffExtend(extraBits, s);
                
-               gCoeffBuf[ZAG[k]] = ac * pQ[k]; 
+               if (gBlockCallback)
+                  coefficients[k] = ac;
+               else
+                  gCoeffBuf[ZAG[k]] = ac * pQ[k];
             }
             else
             {
@@ -2256,7 +2271,13 @@ static uint8 decodeNextMCU(void)
          while (k < 64)
             gCoeffBuf[ZAG[k++]] = 0;
 
-         transformBlock(mcuBlock); 
+         if (gBlockCallback)
+         {
+            if (gBlockCallback(gBlockContext, componentID, coefficients))
+               return PJPG_DECODE_ERROR;
+         }
+         else
+            transformBlock(mcuBlock);
       }
    }
          

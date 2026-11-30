@@ -131,6 +131,174 @@ static void mean_base(NegSample *result, const uint32_t sum[3])
     }
 }
 
+static const uint8_t *side_pixel(const NegPreview *im, unsigned side, unsigned a, unsigned d)
+{
+    unsigned x = side < 2u ? (side ? im->width - 1u - d : d) : a;
+    unsigned y = side < 2u ? a : (side == 3u ? im->height - 1u - d : d);
+    return im->rgb + 3u * (y * im->width + x);
+}
+
+static bool matches(const uint8_t *p, const uint8_t *q)
+{
+    return distance(p[0], q[0]) <= 12u && distance(p[1], q[1]) <= 12u &&
+           distance(p[2], q[2]) <= 12u;
+}
+
+static bool opaque(const uint8_t *p)
+{
+    return p[0] < 50u && p[1] < 44u && p[2] < 38u;
+}
+
+static unsigned side_coverage(const NegPreview *im, unsigned side, unsigned depth,
+                              const uint8_t base[3], bool dark)
+{
+    unsigned a = side < 2u ? im->height : im->width;
+    unsigned hit = 0, n = 0;
+    for (unsigned i = a / 7u; i < a - a / 7u; i += 2u) {
+        const uint8_t *p = side_pixel(im, side, i, depth);
+        hit += dark ? opaque(p) : matches(p, base);
+        ++n;
+    }
+    return hit * 100u / n;
+}
+
+/* A rebate has support along a boundary and gives way to a distinct
+ * image interior. Color alone cannot distinguish a subject from film base. */
+static unsigned rebate_end(const NegPreview *im, unsigned side, unsigned depth,
+                           const uint8_t base[3], unsigned support)
+{
+    unsigned cross = side < 2u ? im->width : im->height;
+    if (side_coverage(im, side, depth, base, false) < support) return 0;
+    unsigned limit = support < 50u ? support - 8u : 45u;
+    for (unsigned d = depth + 1u; d + 5u < cross / 3u; ++d) {
+        unsigned a = side_coverage(im, side, d, base, false);
+        if (a > limit) continue;
+        if (side_coverage(im, side, d + 2u, base, false) > limit ||
+            side_coverage(im, side, d + 4u, base, false) > limit) return 0;
+        return d;
+    }
+    return 0;
+}
+
+static unsigned carrier_end(const NegPreview *im, unsigned side)
+{
+    const uint8_t unused[3] = {0};
+    unsigned cross = side < 2u ? im->width : im->height, carrier = 0;
+    while (carrier < cross / 3u && side_coverage(im, side, carrier, unused, true) >= 72u)
+        ++carrier;
+    if (carrier < 2u || carrier == cross / 3u ||
+        side_coverage(im, side, carrier + 2u, unused, true) >= 28u) return 0;
+    return carrier;
+}
+
+static unsigned dense_scene_limit(const NegPreview *im)
+{
+    unsigned histogram[128] = {0}, total = 0;
+    for (unsigned y = im->height / 8u; y < im->height - im->height / 8u; y += 2u) {
+        for (unsigned x = im->width / 8u; x < im->width - im->width / 8u; x += 2u) {
+            const uint8_t *p = im->rgb + 3u * (y * im->width + x);
+            if (opaque(p) || light_hole(p) || p[0] >= 252u || p[1] >= 252u || p[2] >= 252u) continue;
+            ++histogram[(p[0] + 2u * p[1] + p[2]) / 8u];
+            ++total;
+        }
+    }
+    unsigned count = 0;
+    for (unsigned i = 128u; i; --i) {
+        count += histogram[i - 1u];
+        if (count * 100u >= total * 4u) return total ? (i - 1u) * 8u : 0;
+    }
+    return 0;
+}
+
+static void sample_rebates(const NegPreview *im, NegSample *result, unsigned scene_limit)
+{
+    unsigned best = 0;
+    for (unsigned side = 0; side < 4u; ++side) {
+        bool vert = side < 2u;
+        unsigned along = vert ? im->height : im->width, cross = vert ? im->width : im->height;
+        unsigned carrier = carrier_end(im, side);
+        for (unsigned d = carrier; d + 1u < carrier + cross / 7u; ++d) {
+            unsigned offset = side & 1u ? cross - d - 2u : d;
+            Patch patches[NEG_PREVIEW_MAX_W / 8u];
+            unsigned count = 0;
+            for (unsigned a = 0; a + 8u <= along; a += 8u) {
+                if (inspect(im, vert ? offset : a, vert ? a : offset, vert ? 2u : 8u,
+                            vert ? 8u : 2u, true, &patches[count])) ++count;
+            }
+            if (count < MIN_TILES) continue;
+            for (unsigned i = 0; i < count; ++i) {
+                const Patch *anchor = &patches[i];
+                if (anchor->score + 40u < scene_limit) continue;
+                unsigned n = 0, lo = along, hi = 0;
+                for (unsigned j = 0; j < count; ++j) {
+                    const Patch *p = &patches[j];
+                    if (!same_base(anchor, p, 7u)) continue;
+                    unsigned a = vert ? p->y : p->x;
+                    if (a < lo) lo = a;
+                    if (a > hi) hi = a;
+                    ++n;
+                }
+                if (n < MIN_TILES || n * 8u * 100u < along * 36u || hi - lo + 8u < along / 2u)
+                    continue;
+                unsigned metric = 12u * n + anchor->score / 3u;
+                if (metric <= best) continue;
+                unsigned end = rebate_end(im, side, d, anchor->region.rgb, 57u);
+                if (!end || end > carrier + cross / 5u) continue;
+                best = metric;
+                result->rebate = true;
+                result->patches = result->pixels = result->edge_patches = result->spread = 0;
+                result->x = anchor->x;
+                result->y = anchor->y;
+                uint32_t sum[3] = {0};
+                for (unsigned j = 0; j < count; ++j)
+                    if (same_base(anchor, &patches[j], 7u)) record(result, &patches[j], sum);
+                mean_base(result, sum);
+            }
+        }
+    }
+}
+
+static void set_edge(NegRect *rect, const NegPreview *im, unsigned side, unsigned depth)
+{
+    switch (side) {
+    case 0: rect->left = depth; break;
+    case 1: rect->right = im->width - depth; break;
+    case 2: rect->top = depth; break;
+    default: rect->bottom = im->height - depth; break;
+    }
+}
+
+static unsigned repeat_holes(const NegPreview *image, bool vertical, unsigned cross);
+
+static void crop_bounds(const NegPreview *im, NegSample *result)
+{
+    result->picture = result->strip = (NegRect){0, 0, im->width, im->height};
+    for (unsigned side = 0; side < 4u; ++side) {
+        unsigned cross = side < 2u ? im->width : im->height;
+        unsigned carrier = carrier_end(im, side), picture = 0;
+        if (result->rail || result->rebate) {
+            unsigned rail_end = 0;
+            for (unsigned d = carrier; d < cross / 5u; ++d) {
+                unsigned c = side & 1u ? cross - 1u - d : d;
+                if (repeat_holes(im, side < 2u, c) >= 3u) rail_end = d + 1u;
+            }
+            unsigned start = rail_end ? rail_end - 1u : carrier;
+            unsigned stop = rail_end ? start + cross / 9u + 2u : carrier + cross / 7u;
+            for (unsigned d = start; d < stop && d + 5u < cross / 3u; ++d) {
+                unsigned coverage = side_coverage(im, side, d, result->base, false);
+                unsigned end = rebate_end(im, side, d, result->base, rail_end ? 32u : 57u);
+                if (end && (rail_end || coverage >= 65u || end - d >= 2u)) {
+                    picture = end;
+                    break;
+                }
+            }
+        }
+        set_edge(&result->strip, im, side, carrier);
+        set_edge(&result->picture, im, side, picture ? picture : carrier);
+        result->crop_edges += picture != 0u || carrier != 0u;
+    }
+}
+
 static unsigned repeat_holes(const NegPreview *image, bool vertical, unsigned cross)
 {
     unsigned along = vertical ? image->height : image->width;
@@ -303,21 +471,31 @@ NegSample neg_sample(const NegPreview *image)
     }
     result.quality = NEG_SAMPLE_NO_BASE;
     sample_rails(image, &result);
-    if (result.rail) {
+    unsigned scene_limit = result.rail ? 0 : dense_scene_limit(image);
+    if (!result.rail) sample_rebates(image, &result, scene_limit);
+    if (result.rail || result.rebate) {
         result.span_q12 = density_span(image, result.base);
-        if (!result.span_q12) result.span_q12 = 5325u;
+        if (!result.span_q12) {
+            if (!result.rail) {
+                result = (NegSample){.quality = NEG_SAMPLE_NO_BASE, .perforated = result.perforated};
+                crop_bounds(image, &result);
+                return result;
+            }
+            result.span_q12 = 5325u;
+        }
         neg_meter(image, result.base, &result.meter);
         result.quality = NEG_SAMPLE_STABLE;
+        crop_bounds(image, &result);
         return result;
     }
-    if (result.perforated) return result;
 
     Patch candidates[MAX_CANDIDATES];
     unsigned count = 0;
     for (unsigned y = 0; y + TILE <= image->height; y += TILE) {
         for (unsigned x = 0; x + TILE <= image->width; x += TILE) {
             Patch patch;
-            if (!inspect(image, x, y, TILE, TILE, false, &patch)) {
+            if (!inspect(image, x, y, TILE, TILE, false, &patch) || !patch.edge ||
+                patch.score + 24u < scene_limit) {
                 continue;
             }
             unsigned i = count;
@@ -368,8 +546,12 @@ NegSample neg_sample(const NegPreview *image)
             bool widespread = maximum_x - minimum_x >= image->width / 4u ||
                               maximum_y - minimum_y >= image->height / 4u;
             result.quality = edge >= 4u && widespread ? NEG_SAMPLE_STABLE : NEG_SAMPLE_ESTIMATED;
+        } else {
+            result = (NegSample){.quality = NEG_SAMPLE_NO_BASE, .perforated = result.perforated};
         }
+        crop_bounds(image, &result);
         return result;
     }
+    crop_bounds(image, &result);
     return result;
 }
